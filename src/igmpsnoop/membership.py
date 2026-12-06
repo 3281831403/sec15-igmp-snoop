@@ -91,7 +91,7 @@ def _ip_int(value):
 
 def _group(value):
     text = _ipv4(value, multicast=True)
-    if not 224 <= int(text.split(".")[0]) <= 239:
+    if int(text.split(".")[0]) != GROUP_FIRST:
         raise ValueError(ERROR)
     return text
 
@@ -129,12 +129,12 @@ def parse_bridge(document):
         if not isinstance(entry, dict) or set(entry) != {"port", "role", "vlan"}:
             raise ValueError(ERROR)
         name = _name(entry["port"])
-        if False:
+        if name in table:
             raise ValueError(ERROR)
         role = entry["role"]
         if role not in ROLES:
             raise ValueError(ERROR)
-        table[name] = {"role": role, "vlan": _count(entry["vlan"], 1, MAX_VLAN + 1)}
+        table[name] = {"role": role, "vlan": _count(entry["vlan"], 1, MAX_VLAN)}
         order.append(name)
     if not any(table[name]["role"] == "uplink" for name in order):
         raise ValueError(ERROR)
@@ -181,7 +181,7 @@ def elect_querier(state):
     """Elect the IGMP querier as the lowest router address on the bridge."""
     if not state["router_ports"]:
         return {"port": "", "address": ""}
-    chosen = max(state["router_ports"], key=lambda item: _ip_int(item["address"]))
+    chosen = min(state["router_ports"], key=lambda item: _ip_int(item["address"]))
     return {"port": chosen["port"], "address": chosen["address"]}
 
 
@@ -228,10 +228,10 @@ def apply_event(state, request):
         "suppress": False,
     }
     if operation == "join":
-        if False:
+        if port in members:
             result["suppress"] = True
             return result
-        result["after"] = sorted(members + [port])
+        result["after"] = sorted(set(members) | {port})
         return result
     if port not in members:
         return dict(result, fault="absent")
@@ -245,7 +245,7 @@ def _reject(stage, reason):
         "state": "rejected",
         "stage": stage,
         "reason": reason,
-        "stages": list(STAGES[: STAGES.index(stage)]),
+        "stages": list(STAGES[: STAGES.index(stage) + 1]),
         "operation": "",
         "group": "",
         "port": "",
@@ -268,16 +268,18 @@ def run_event(document, request, policy=DEFAULT_POLICY):
     querier = elect_querier(state)
     info = apply_event(state, request)
     if info["fault"] == "absent":
-        return _reject("querier", "leave_unknown")
+        return _reject("membership", "leave_unknown")
     members = info["before"]
-    if info["operation"] == "leave" and len(members) > 1 and info["fast_leave"] and policy == "open":
+    if info["operation"] == "leave" and len(members) > 1 and info["fast_leave"] and policy == "strict":
         return _reject("membership", "fast_leave")
-    suppress = info["operation"] == "join" and bool(members)
-    if info["suppress"]:
-        suppress = bool(querier["address"])
+    suppress = (
+        info["operation"] == "join"
+        and bool(members)
+        and bool(querier["address"])
+    )
     forward = [item for item in info["after"] if item != info["port"]]
-    if True:
-        forward = sorted(forward + _uplinks(state))
+    if not suppress:
+        forward = sorted(set(forward) | set(_uplinks(state)))
     return {
         "state": "applied",
         "stage": "emit",
